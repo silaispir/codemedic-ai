@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>CodeMedic AI · Reliability Console</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <aside class="rail">
+    <a href="/" class="brand">
+      <span class="brand-mark" aria-hidden="true">+</span>
+      <span>CodeMedic <span class="brand-ai">AI</span><small>Reliability console</small></span>
+    </a>
+    <nav aria-label="Console">
+      <a href="#overview">Overview</a>
+      <a href="#incidents">Incidents</a>
+      <a href="/docs" target="_blank" rel="noopener">API reference <span aria-hidden="true">↗</span></a>
+    </nav>
+    <div class="rail-bottom"><span class="indicator" id="connection-dot"></span><span id="connection">Connecting</span></div>
+  </aside>
+  <main>
+    <header class="topbar"><span>Workspace <span class="separator">/</span> Local instance</span><button id="refresh" type="button">Refresh <span aria-hidden="true">↻</span></button></header>
+    <section id="overview" aria-labelledby="overview-title">
+      <header class="intro"><h1 id="overview-title">Reliability overview</h1><p>Request telemetry, incident evidence, and reviewed repairs.</p></header>
+      <div class="metrics" aria-label="Workspace metrics">
+        <article><h2>Tracked routes</h2><p id="metric-routes">—</p><small>Across service releases</small></article>
+        <article><h2>Requests collected</h2><p id="metric-requests">—</p><small>All recorded observations</small></article>
+        <article><h2>Active incidents</h2><p id="metric-incidents">—</p><small>Awaiting traffic recovery</small></article>
+        <article><h2>Recent 5xx rate</h2><p id="metric-error">—</p><small id="metric-error-desc">Latest requests</small></article>
+      </div>
+      <article class="panel chart-panel">
+        <header class="panel-head"><div><h2>Request activity</h2><p id="chart-caption">Latency in milliseconds · latest 60 requests</p></div><span class="legend"><i></i>Latency <i></i>Anomaly</span></header>
+        <div class="chart-wrap"><canvas id="activity" role="img" aria-label="Recent request latency"></canvas><p id="chart-empty" class="empty"><span>No telemetry yet. Run <code>python -m scripts.demo</code> to send requests.</span></p></div>
+      </article>
+    </section>
+    <section class="incident-area" id="incidents" aria-label="Incident triage">
+      <article class="panel inbox">
+        <header class="panel-head"><div><h2>Incidents</h2><p>Latest 30 by activity</p></div><span class="chip" id="incident-count">0</span></header>
+        <div id="incident-list"></div>
+      </article>
+      <article class="panel detail">
+        <header class="panel-head"><div><h2>Incident details</h2><p id="detail-subtitle">Select an incident to inspect its evidence.</p></div><span id="detail-state" class="chip" hidden></span></header>
+        <div id="incident-detail"></div>
+      </article>
+    </section>
+    <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>
