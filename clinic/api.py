@@ -105,7 +105,8 @@ def create_app(settings: Settings | None = None, *, publisher_factory=GitHubPubl
 
     @api.get("/api/dashboard")
     def dashboard():
-        return {**store.dashboard(), "publish_target": settings.publish_target}
+        return {**store.dashboard(), "publish_target": settings.publish_target,
+                "demo_review_key": settings.review_key == DEMO_REVIEW_KEY}
 
     @api.get("/api/incidents/{incident_id}")
     def incident(incident_id: str):

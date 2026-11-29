@@ -1,14 +1,15 @@
 @echo off
 setlocal
+chcp 65001 >nul
 cd /d "%~dp0"
 docker info >nul 2>&1
 if errorlevel 1 (
-    echo Docker Desktop baslatiliyor...
+    echo Docker Desktop başlatılıyor...
     docker desktop start --timeout 90
     if errorlevel 1 goto :failed
 )
 
-echo CodeMedic AI baslatiliyor...
+echo CodeMedic AI başlatılıyor...
 docker compose up --build --wait --wait-timeout 90
 if errorlevel 1 goto :failed
 
@@ -25,6 +26,6 @@ exit /b 0
 
 :failed
 echo.
-echo CodeMedic AI baslatilamadi. Yukaridaki Docker veya demo mesajini kontrol edin.
+echo CodeMedic AI başlatılamadı. Yukarıdaki Docker veya demo mesajını kontrol edin.
 pause
 exit /b 1

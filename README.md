@@ -19,11 +19,13 @@ python -m venv .venv
 
 macOS ve Linux’ta sanal ortamın Python yolu `.venv/bin/python` olur.
 
-[Dashboard](http://127.0.0.1:8765/) · [OpenAPI arayüzü](http://127.0.0.1:8765/docs) · [Örnek servis](http://127.0.0.1:8766/quote)
+[Güvenilirlik paneli](http://127.0.0.1:8765/) · [OpenAPI arayüzü](http://127.0.0.1:8765/docs) · [Örnek servis](http://127.0.0.1:8766/quote)
+
+Panel Türkçe açılır. Üstteki **Dil** menüsünden İngilizceyi seçebilirsiniz. Seçim tarayıcıda saklanır. Terminal demosu için İngilizce çıktı `--lang en` ile alınabilir.
 
 1. Betik 14 başarılı istek gönderir ve ardından `quantity=0` ile iki HTTP 500 yanıtı üretir. Her iki isteğin telemetrisini alıp aynı olaya bağlandıklarını kontrol eder.
 2. Sonraki üç başarılı istek, trafiği toparlandı olarak işaretler. Betik izole test isteğini sıraya alır ve sonucu bekler.
-3. Dashboard’da **Incidents** bölümünden en son olayı açın. **View patch** ile değişikliği, kanıt satırları ile logları ve z skorlarını inceleyin. Yerel demo için **Reviewer key** alanına `local-demo-review` yazıp **Approve** veya **Reject** seçin. Onayı komut satırından vermek için betiği `--approve` ile çalıştırabilirsiniz.
+3. Panelde **Olaylar** bölümünden en son olayı açın. **Olası neden** ve **Kanıtlar** bölümleri hatanın nedenini ve ilgili logları gösterir. **Kod değişikliğini göster** ile yamayı inceleyin. Yerel demo için **İnceleme anahtarı** alanına `local-demo-review` yazıp **Onayla** veya **Reddet** seçin. Onayı komut satırından vermek için betiği `--approve` ile çalıştırabilirsiniz.
 
 Betik yeniden çalıştırıldığında yeni iz ve olay kayıtları oluşturur. `docker compose down` servisleri durdurur ve demo geçmişini disk üzerinde tutar. Varsayılan portlar doluysa `.env.example` dosyasını `.env` olarak kopyalayıp `CODEMEDIC_PORT` ve `CODEMEDIC_DEMO_PORT` değerlerini değiştirin. Betiğe karşılık gelen URL’leri `--clinic` ve `--service` ile verin. Özel bir inceleyici anahtarı kullanıyorsanız aynı değeri betiğin ortamında `CODEMEDIC_REVIEW_KEY` olarak tanımlayın.
 
@@ -54,7 +56,7 @@ Varsayılan yerel demoda GitHub yayını kapalıdır. Yayın akışını denemek
 
 1. Bu projenin kaynaklarını erişiminiz olan bir GitHub test deposuna koyun. Varsayılan dalda test edilen `demo_service/pricing.py` ve `demo_service/api.py` dosyaları bulunmalıdır.
 2. `.env.example` dosyasını `.env` olarak kopyalayın. `CODEMEDIC_GITHUB_REPO` değerini `OWNER/REPO` biçiminde girin. Sadece hedef depoya erişen ve **Contents: read/write** ile **Pull requests: read/write** izinleri olan fine-grained token’ı `CODEMEDIC_GITHUB_TOKEN` değişkenine verin. Alım ve inceleme için farklı anahtarlar seçin. Yayının etkinleşmesi için inceleyici anahtarı en az 24 karakter olmalıdır. [Token izinleri](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
-3. `docker compose up --build --wait` komutuyla yapılandırmayı yükleyin ve yeni bir demo çalıştırın. Dashboard’da görünen hedefi kontrol edin, **Approve** seçin, ardından **Open draft PR** düğmesine basın.
+3. `docker compose up --build --wait` komutuyla yapılandırmayı yükleyin ve yeni bir demo çalıştırın. Panelde görünen hedefi kontrol edin, **Onayla** seçin, ardından **Taslak PR aç** düğmesine basın.
 
 Yayın akışı, varsayılan daldaki iki kaynak dosyanın test edilen sürümlerle eşleştiğini denetler. Düzeltmeyi bir yan dalda tek dosyaya uygular ve aynı dal için var olan PR’ı yeniden kullanır. Varsayılan dal ilerlediyse yeni PR açmadan durur. Birleştirme veya dağıtım adımı yoktur. [Git nesneleri ve dallar](https://docs.github.com/en/rest/git/refs) · [Taslak PR uç noktası](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request)
 

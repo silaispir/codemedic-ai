@@ -51,8 +51,11 @@ def create_incident(api):
 
 def test_telemetry_access_schema_and_dashboard(api):
     assert api.get("/").status_code == 200
+    assert '<html lang="tr">' in api.get("/").text
     assert "frame-ancestors 'none'" in api.get("/").headers["Content-Security-Policy"]
-    assert api.get("/api/dashboard").json()["observations"] == []
+    dashboard = api.get("/api/dashboard").json()
+    assert dashboard["observations"] == []
+    assert dashboard["demo_review_key"] is True
     assert api.post("/api/telemetry", json=observation(1)).status_code == 401
     bad = observation(1) | {"duration_ms": -1}
     assert api.post("/api/telemetry", headers=INGEST, json=bad).status_code == 422
@@ -161,6 +164,7 @@ def test_publish_requires_matching_approval_and_is_idempotent(settings):
     configured = replace(settings, review_key=REAL_REVIEW["X-Review-Key"],
                          github_repository="example/medic", github_token="test-token")
     with TestClient(create_app(configured, publisher_factory=Publisher)) as api:
+        assert api.get("/api/dashboard").json()["demo_review_key"] is False
         path = create_incident(api)
         assert api.post(f"{path}/proposal", headers=REAL_REVIEW).status_code == 202
         process_pending(settings.queue)
