@@ -1,11 +1,12 @@
 import json
+import sqlite3
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 
-from clinic import repair
+from clinic import rules
 from clinic.api import Settings, create_app
 from clinic.store import Store
 from clinic.validator import process_pending
@@ -14,6 +15,8 @@ from demo_service.api import app as demo
 INGEST = {"X-Ingest-Key": "local-demo-ingest"}
 REVIEW = {"X-Review-Key": "local-demo-review"}
 REAL_REVIEW = {"X-Review-Key": "only-for-tests-distinct-review-key"}
+QUOTE = rules.get("quote-empty-v1")
+CHECKS = tuple(QUOTE.repair.checks)
 
 
 @pytest.fixture
@@ -28,8 +31,8 @@ def api(settings):
 
 
 def observation(index, status=200, *, service="quote-service", release="demo-1",
-                duration=3, code=repair.ERROR_CODE):
-    return {"service": service, "route": "/quote", "release": release, "trace_id": f"trace-{index}",
+                duration=3, code=QUOTE.log_code, route="/quote"):
+    return {"service": service, "route": route, "release": release, "trace_id": f"trace-{index}",
             "duration_ms": duration, "status_code": status,
             "logs": [{"level": "error", "code": code, "message": "Quote quantity was zero."}]
             if status >= 500 else []}
@@ -75,7 +78,7 @@ def test_separates_releases_correlates_logs_and_recovers(api):
     details = api.get(path).json()
     assert details["root_cause"]["trace_id"] == "trace-12"
     assert details["anomaly_count"] == 2
-    assert details["evidence"][0]["logs"][0]["code"] == repair.ERROR_CODE
+    assert details["evidence"][0]["logs"][0]["code"] == QUOTE.log_code
     for index in range(16, 19):
         ingest(api, observation(index))
     assert api.get(path).json()["state"] == "recovered"
@@ -105,7 +108,7 @@ def test_review_requires_isolated_contract_result(api, settings):
     process_pending(settings.queue)
     proposal = api.get(path).json()["proposal"]
     assert proposal["validation"]["state"] == "passed"
-    assert set(proposal["validation"]["checks"]) == set(repair.CHECKS)
+    assert set(proposal["validation"]["checks"]) == set(CHECKS)
     assert "raise ValueError" in proposal["diff"]
     decision = api.post(f"{path}/decision", headers=REVIEW, json={"action": "approve"})
     assert decision.status_code == 200
@@ -122,7 +125,8 @@ def test_stale_validation_is_not_reused(api, settings, monkeypatch):
     response = api.post(f"{path}/proposal", headers=REVIEW).json()
     process_pending(settings.queue)
     api.post(f"{path}/decision", headers=REVIEW, json={"action": "approve"})
-    monkeypatch.setattr(repair, "FINGERPRINT", "a" * 64)
+    changed = replace(QUOTE, repair=replace(QUOTE.repair, after=QUOTE.repair.after + "\n"))
+    monkeypatch.setitem(rules._REGISTRY, QUOTE.id, changed)
     assert api.get(path).json()["proposal"]["validation"]["state"] == "obsolete"
     result = api.post(f"{path}/proposal", headers=REVIEW).json()
     assert result["job"] != response["job"]
@@ -136,7 +140,7 @@ def test_mismatched_result_cannot_approve(api, settings):
     result_path = settings.queue / f"{job['job_id']}.result.json"
     result_path.write_text(json.dumps({
         **job, "fingerprint": "mismatched", "passed": True,
-        "checks": dict.fromkeys(repair.CHECKS, True), "elapsed_ms": 0, "detail": "wrong job",
+        "checks": dict.fromkeys(CHECKS, True), "elapsed_ms": 0, "detail": "wrong job",
     }), encoding="utf-8")
     assert api.get(path).json()["proposal"]["validation"]["state"] == "pending"
     assert api.post(f"{path}/decision", headers=REVIEW, json={"action": "approve"}).status_code == 409
@@ -156,7 +160,8 @@ def test_publish_requires_matching_approval_and_is_idempotent(settings):
         def __exit__(self, *exc):
             pass
 
-        def publish(self, incident_id, validation):
+        def publish(self, incident_id, validation, rule):
+            assert rule.id == QUOTE.id
             assert validation["state"] == "passed"
             self.calls.append(incident_id)
             return {"number": 7, "url": "https://github.com/example/medic/pull/7", "branch": "demo"}
@@ -191,5 +196,77 @@ def test_concurrent_ingestion_keeps_one_incident(settings):
 def test_demo_still_serves_the_fault_without_changing_source(monkeypatch):
     monkeypatch.delenv("CODEMEDIC_URL", raising=False)
     with TestClient(demo) as client:
-        assert client.get("/quote", params={"quantity": 0}).json() == {"code": repair.ERROR_CODE}
+        assert client.get("/quote", params={"quantity": 0}).json() == {"code": QUOTE.log_code}
         assert client.get("/quote", params={"quantity": 3}).json() == {"unit_price_cents": 433}
+
+
+def test_diagnosis_without_repair_rejects_proposal(api):
+    for index in range(12):
+        ingest(api, observation(index, service="billing", route="/charge"))
+    receipt = ingest(api, observation(12, 500, service="billing", route="/charge", code="UPSTREAM_TIMEOUT"))
+    path = f"/api/incidents/{receipt['incident_id']}"
+    root = api.get(path).json()["root_cause"]
+    assert root["rule"] == "upstream-timeout-v1"
+    assert root["has_repair"] is False
+    assert root["summary"]["tr"]
+    assert api.post(f"{path}/proposal", headers=REVIEW).status_code == 409
+
+
+def test_proposal_for_removed_rule_is_obsolete(api, monkeypatch):
+    path = create_incident(api)
+    assert api.post(f"{path}/proposal", headers=REVIEW).status_code == 202
+    monkeypatch.delitem(rules._REGISTRY, QUOTE.id)
+    assert api.get(path).json()["proposal"]["validation"]["state"] == "obsolete"
+
+
+def test_legacy_root_cause_still_submits(api, settings):
+    path = create_incident(api)
+    incident_id = path.rsplit("/", 1)[1]
+    with sqlite3.connect(settings.db) as connection:
+        payload = json.loads(connection.execute(
+            "SELECT payload FROM incidents WHERE id=?", (incident_id,)).fetchone()[0])
+        payload["root_cause"] = {"rule": QUOTE.id, "log_code": QUOTE.log_code, "trace_id": "trace-12",
+                                 "summary": "text", "basis": "text"}
+        connection.execute("UPDATE incidents SET payload=? WHERE id=?", (json.dumps(payload), incident_id))
+    response = api.post(f"{path}/proposal", headers=REVIEW)
+    assert response.status_code == 202
+    assert "raise ValueError" in response.json()["diff"]
+
+
+def write_job(queue, rule_id, fingerprint):
+    from uuid import uuid4
+    queue.mkdir(parents=True, exist_ok=True)
+    job = {"job_id": uuid4().hex, "rule": rule_id, "fingerprint": fingerprint}
+    (queue / f"{job['job_id']}.job.json").write_text(json.dumps(job), encoding="utf-8")
+    return queue / f"{job['job_id']}.result.json"
+
+
+def test_validator_skips_unknown_rule(tmp_path):
+    result = write_job(tmp_path, "missing", "x")
+    process_pending(tmp_path)
+    assert not result.exists()
+
+
+def test_validator_runs_any_registered_repair(tmp_path, monkeypatch):
+    copy = replace(QUOTE, id="quote-copy")
+    monkeypatch.setitem(rules._REGISTRY, copy.id, copy)
+    result = write_job(tmp_path, copy.id, copy.fingerprint)
+    process_pending(tmp_path)
+    outcome = json.loads(result.read_text(encoding="utf-8"))
+    assert outcome["passed"] is True
+    assert outcome["checks"] == dict.fromkeys(CHECKS, True)
+
+
+@pytest.mark.parametrize("run_checks", [
+    lambda root: 1 / 0,
+    lambda root: None,
+    lambda root: {name: index == 0 for index, name in enumerate(CHECKS)},
+])
+def test_validator_records_failed_or_broken_checks(tmp_path, monkeypatch, run_checks):
+    broken = replace(QUOTE, id="broken", repair=replace(QUOTE.repair, run_checks=run_checks))
+    monkeypatch.setitem(rules._REGISTRY, broken.id, broken)
+    result = write_job(tmp_path, broken.id, broken.fingerprint)
+    process_pending(tmp_path)
+    outcome = json.loads(result.read_text(encoding="utf-8"))
+    assert outcome["passed"] is False
+    assert "stopped" in outcome["detail"]

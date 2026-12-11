@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
 from clinic.models import Observation
+from clinic import rules
 from clinic.publisher import REPO_PATTERN, GitHubPublisher, PublishError
 from clinic.store import Conflict, Missing, Store
 
@@ -127,8 +128,11 @@ def create_app(settings: Settings | None = None, *, publisher_factory=GitHubPubl
         proposal = store.publication_candidate(incident_id, settings.publish_target)
         if proposal["publication"]:
             return proposal["publication"]
+        rule = rules.get(proposal["job"]["rule"])
+        if rule is None or rule.repair is None:
+            raise Conflict("No registered repair matches the observed evidence.")
         with publisher_factory(settings.publish_target, settings.github_token) as publisher:
-            publication = publisher.publish(incident_id, proposal["validation"])
+            publication = publisher.publish(incident_id, proposal["validation"], rule)
         return store.record_publication(incident_id, publication)
 
     return api

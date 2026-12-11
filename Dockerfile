@@ -15,7 +15,8 @@ CMD ["python", "-m", "uvicorn", "clinic.api:app", "--host", "0.0.0.0", "--port",
 FROM base AS validator
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
-COPY clinic/__init__.py clinic/repair.py clinic/queue.py clinic/validator.py clinic/
+COPY clinic/__init__.py clinic/queue.py clinic/validator.py clinic/
+COPY clinic/rules clinic/rules
 COPY demo_service/__init__.py demo_service/api.py demo_service/pricing.py demo_service/
 USER 10001:10001
 CMD ["python", "-m", "clinic.validator", "/queue"]

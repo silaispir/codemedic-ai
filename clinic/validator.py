@@ -1,73 +1,33 @@
-import subprocess
 import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from clinic import rules
 from clinic.queue import canonical_id, read_json, write_json
-from clinic.repair import AFTER, BEFORE, CHECKS, FINGERPRINT, RULE_ID, TARGET
-
-CONTRACT = """import json
-import os
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path.cwd()))
-os.environ.pop("CODEMEDIC_URL", None)
-from demo_service import api
-from fastapi.testclient import TestClient
-
-client = TestClient(api.app)
-mode = sys.argv[1]
-if mode == "baseline":
-    response = client.get("/quote", params={"quantity": 0})
-    assert response.status_code == 500, response.text
-    assert response.json()["code"] == "QUOTE_DIVIDE_BY_ZERO", response.text
-elif mode == "empty":
-    response = client.get("/quote", params={"quantity": 0})
-    assert response.status_code == 422, response.text
-    assert response.json()["code"] == "INVALID_QUANTITY", response.text
-else:
-    results = []
-    for quantity in (1, 2, 3, 20):
-        response = client.get("/quote", params={"quantity": quantity, "total_cents": 1299})
-        assert response.status_code == 200, response.text
-        results.append(response.json())
-    print(json.dumps(results))
-"""
+from clinic.rules.base import PROJECT_ROOT, Rule
 
 
-def run_contract(root: Path, mode: str) -> str:
-    result = subprocess.run(
-        [sys.executable, "-IB", "-c", CONTRACT, mode],
-        cwd=root, capture_output=True, text=True, timeout=10, check=True,
-    )
-    return result.stdout.strip()
-
-
-def validate() -> dict:
+def validate(rule: Rule) -> dict:
+    """Run a registered repair's checks on a temporary copy of its sources."""
     start = time.perf_counter()
-    checks = dict.fromkeys(CHECKS, False)
+    repair = rule.repair
+    checks = dict.fromkeys(repair.checks, False)
     try:
-        source = Path(__file__).resolve().parents[1] / "demo_service"
-        if (source / "pricing.py").read_text(encoding="utf-8") != BEFORE:
+        if (PROJECT_ROOT / repair.target).read_text(encoding="utf-8") != repair.before:
             raise ValueError("The built-in source differs from the registered repair.")
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            service = root / "demo_service"
-            service.mkdir()
-            for filename in ("__init__.py", "api.py"):
-                (service / filename).write_bytes((source / filename).read_bytes())
-            (root / TARGET).write_text(BEFORE, encoding="utf-8")
-            run_contract(root, "baseline")
-            checks[CHECKS[0]] = True
-            expected = run_contract(root, "normal")
-            (root / TARGET).write_text(AFTER, encoding="utf-8")
-            run_contract(root, "empty")
-            checks[CHECKS[1]] = True
-            checks[CHECKS[2]] = expected == run_contract(root, "normal") != ""
-        detail = "HTTP regression contract completed."
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+            for path in repair.sources:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes((PROJECT_ROOT / path).read_bytes())
+            outcome = repair.run_checks(root)
+        if not isinstance(outcome, dict):
+            raise TypeError("run_checks must return a dict of check results.")
+        checks.update({name: outcome.get(name) is True for name in checks})
+        detail = ("HTTP regression contract completed." if all(checks.values())
+                  else "HTTP regression contract stopped (a check failed).")
+    except Exception as error:  # a faulty rule must not stop the worker loop
         detail = f"HTTP regression contract stopped ({type(error).__name__})."
     return {"checks": checks, "passed": all(checks.values()), "detail": detail,
             "elapsed_ms": round((time.perf_counter() - start) * 1000)}
@@ -85,9 +45,12 @@ def process_pending(queue: Path) -> None:
             job = read_json(path)
         except (OSError, ValueError):
             continue
-        if job != {"job_id": job_id, "rule": RULE_ID, "fingerprint": FINGERPRINT}:
+        rule = rules.get(job.get("rule")) if isinstance(job.get("rule"), str) else None
+        if rule is None or rule.repair is None:
             continue
-        write_json(result_path, {**job, **validate()})
+        if job != {"job_id": job_id, "rule": rule.id, "fingerprint": rule.fingerprint}:
+            continue
+        write_json(result_path, {**job, **validate(rule)})
 
 
 def main() -> None:

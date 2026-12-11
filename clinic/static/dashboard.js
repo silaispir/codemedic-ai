@@ -206,8 +206,9 @@ function evidenceSection(record) {
     }
     details.append(signals);
     for (const log of evidence.logs) {
-      const message = record.root_cause?.rule === "quote-empty-v1" && log.code === "QUOTE_DIVIDE_BY_ZERO"
-        ? t("quoteLog") : log.message;
+      const root = record.root_cause;
+      const known = root && log.code === root.log_code ? ruleText(root, "log_message") : undefined;
+      const message = known ?? log.message;
       details.append(element("p", `${log.code} · ${message}`));
     }
     section.append(details);
@@ -237,10 +238,27 @@ async function act(incidentId, operation, payload) {
   }
 }
 
+// Rule texts arrive as {tr, en}. Records written before the rule registry hold
+// plain English strings; the original quote rule keeps its translated copy.
+const legacyQuote = { summary: "quoteCause", basis: "quoteBasis", log_message: "quoteLog" };
+
+function ruleText(root, field) {
+  const value = root?.[field];
+  if (value && typeof value === "object") return value[language] ?? value.en;
+  if (root?.rule === "quote-empty-v1" && legacyQuote[field]) return t(legacyQuote[field]);
+  return value || undefined;
+}
+
+function checkLabel(proposal, name) {
+  const label = proposal.check_labels?.[name];
+  if (label) return label[language] ?? label.en;
+  return checkLabels[name] ? t(checkLabels[name]) : name;
+}
+
 function repairSection(record) {
   const proposal = record.proposal;
   const section = detailsSection(t("repair"));
-  if (!record.root_cause) {
+  if (!record.root_cause || record.root_cause.has_repair === false) {
     section.append(element("p", t("noRepair")));
     return section;
   }
@@ -271,12 +289,12 @@ function repairSection(record) {
     if (validation.checks) {
       const list = element("ul");
       Object.entries(validation.checks).forEach(([name, passed]) => {
-        list.append(element("li", `${t(passed ? "checkPassed" : "checkFailed")} · ${checkLabels[name] ? t(checkLabels[name]) : name}`));
+        list.append(element("li", `${t(passed ? "checkPassed" : "checkFailed")} · ${checkLabel(proposal, name)}`));
       });
       section.append(list);
     }
     const diff = element("details");
-    diff.append(element("summary", t("patch", { file: "demo_service/pricing.py" })), element("pre", proposal.diff));
+    diff.append(element("summary", t("patch", { file: proposal.target ?? "demo_service/pricing.py" })), element("pre", proposal.diff));
     section.append(diff);
     if (["failed", "expired", "obsolete"].includes(validation.state)) {
       button(t("retry"), "proposal", undefined, true);
@@ -335,10 +353,9 @@ function incidentDetail(record) {
   const body = element("div", undefined, "detail-body");
   const cause = detailsSection(t("cause"));
   const root = record.root_cause;
-  const knownQuote = root?.rule === "quote-empty-v1";
-  cause.append(element("p", knownQuote ? t("quoteCause") : root?.summary || t("noCause")));
+  cause.append(element("p", ruleText(root, "summary") ?? t("noCause")));
   if (root) {
-    cause.append(element("p", knownQuote ? t("quoteBasis") : root.basis),
+    cause.append(element("p", ruleText(root, "basis") ?? ""),
       element("p", `${root.log_code} · ${t("trace", { id: root.trace_id })}`));
   }
   body.append(cause, evidenceSection(record), repairSection(record));

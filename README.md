@@ -50,6 +50,15 @@ flowchart LR
 - **Doğrulama.** İş dosyası kayıtlı kural kimliği ve kaynak parmak izi taşır. Worker yalnızca kendi imajındaki sabit yama ve testleri kullanır. Geçici bir kopyada arızayı yeniden üretir, adayın sıfır adet için HTTP 422 döndürdüğünü kontrol eder ve dört geçerli fiyat teklifini eski sürümle karşılaştırır. Konteyner ağsız çalışır, ayrıcalıksız kullanıcı ve salt okunur kök dosya sistemi kullanır. Yazılabilir alanı test kuyruğu ve geçici bellek diskidir. Docker soketi ve GitHub anahtarı worker’a bağlanmaz. [Compose konteyner özellikleri](https://docs.docker.com/reference/compose-file/container-spec/)
 - **İnceleme.** Geçen kontrol sonucu ve yama dashboard’da görünür. İnceleyici onayı SQLite’a kaydedilir. Adayın parmak izi değiştiğinde yeniden test ve onay gerekir. Örnek servisteki düzeltme yalnızca test kopyasına uygulanır.
 
+### Yeni kural ekleme
+
+Kurallar `clinic/rules/` altında ayrı Python modülleridir ve otomatik keşfedilir. Her modül `RULE = Rule(...)` tanımlar ([örnek teşhis](clinic/rules/upstream_timeout.py), [örnek düzeltme](clinic/rules/quote_empty.py)).
+
+- **Teşhis** zorunludur. Kural; kimlik, `matches(observation, signals)` fonksiyonu, kanıt log kodu ve Türkçe/İngilizce kök neden ile gerekçe metinlerinden oluşur. Herhangi bir servis için yazılabilir. Birden fazla kural eşleşirse küçük `priority` kazanır.
+- **Düzeltme** (`Repair`) isteğe bağlıdır. Hedef dosyanın önceki ve sonraki hâlini, testin dayandığı `context` dosyalarını, worker'ın geçici kopyaya aldığı `sources` dosyalarını ve arızayı yeniden üreten `run_checks(root)` fonksiyonunu tanımlar. `sources` içindeki dosyalar imajda bulunmalıdır. Kurallar ve yamalar imaja gömülü kalır; worker kuyruktan yalnızca kural kimliğini ve parmak izini alır.
+- Düzeltmesi olmayan bir teşhiste panel kök nedeni gösterir ama doğrulama düğmesi sunmaz.
+- Kuralı ekledikten sonra `pytest` çalıştırın. Hatalı bir kural (yinelenen kimlik, `sources` içinde olmayan hedef) uygulama başlarken `RuleError` verir.
+
 ## İsteğe bağlı GitHub taslak PR
 
 Varsayılan yerel demoda GitHub yayını kapalıdır. Yayın akışını denemek için:

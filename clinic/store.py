@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from clinic import detector, repair
+from clinic import detector, rules
 from clinic.queue import read_json, write_json
 
 RETRY_SECONDS = 45
@@ -121,11 +121,13 @@ class Store:
                 "received_at", "trace_id", "duration_ms", "status_code", "signals", "logs",
             )}
             incident["evidence"] = [*incident["evidence"], evidence][-EVIDENCE_LIMIT:]
-            if repair.correlate(event, event["signals"]) and incident["root_cause"] is None:
+            rule = rules.diagnose(event, event["signals"]) if incident["root_cause"] is None else None
+            if rule:
                 incident["root_cause"] = {
-                    "rule": repair.RULE_ID, "log_code": repair.ERROR_CODE, "trace_id": event["trace_id"],
-                    "summary": "A zero quantity reached integer division in the quote calculation.",
-                    "basis": "The quote service returned HTTP 500 with a matching error log on the same trace.",
+                    "rule": rule.id, "log_code": rule.log_code, "trace_id": event["trace_id"],
+                    "summary": rule.summary.as_dict(), "basis": rule.basis.as_dict(),
+                    "log_message": rule.log_message.as_dict() if rule.log_message else None,
+                    "has_repair": rule.repair is not None,
                 }
         else:
             if event["status_code"] >= 500:
@@ -184,7 +186,8 @@ class Store:
             return None
         proposal = json.loads(row[0])
         job = proposal["job"]
-        if job["rule"] != repair.RULE_ID or job["fingerprint"] != repair.FINGERPRINT:
+        rule = rules.get(job["rule"])
+        if rule is None or rule.repair is None or job["fingerprint"] != rule.fingerprint:
             return {**proposal, "validation": {"state": "obsolete"}}
         if proposal.get("reviewed_validation"):
             return {**proposal, "validation": proposal["reviewed_validation"]}
@@ -196,7 +199,7 @@ class Store:
         elapsed = result.get("elapsed_ms")
         has_result = (
             all(result.get(key) == value for key, value in job.items())
-            and isinstance(checks, dict) and set(checks) == set(repair.CHECKS)
+            and isinstance(checks, dict) and set(checks) == set(rule.repair.checks)
             and all(type(value) is bool for value in checks.values())
             and type(elapsed) is int and elapsed >= 0
             and isinstance(result.get("detail"), str)
@@ -221,15 +224,18 @@ class Store:
     def submit(self, incident_id: str) -> dict:
         with self.connect(write=True) as connection:
             incident = self.incident(connection, incident_id)
-            if not incident["root_cause"]:
+            rule = rules.get(incident["root_cause"]["rule"]) if incident["root_cause"] else None
+            if rule is None or rule.repair is None:
                 raise Conflict("No registered repair matches the observed evidence.")
             current = self.proposal(connection, incident_id)
             if current and current["validation"]["state"] not in ("expired", "failed", "obsolete"):
                 return current
-            job = {"job_id": uuid4().hex, "rule": repair.RULE_ID, "fingerprint": repair.FINGERPRINT}
+            job = {"job_id": uuid4().hex, "rule": rule.id, "fingerprint": rule.fingerprint}
             proposal = {"incident_id": incident_id, "job": job, "submitted_at": now(),
                         "decision": None, "publication": None,
-                        "validation": {"state": "pending"}, "diff": repair.DIFF}
+                        "validation": {"state": "pending"}, "diff": rule.diff,
+                        "target": rule.repair.target,
+                        "check_labels": {name: label.as_dict() for name, label in rule.repair.checks.items()}}
             self.save_proposal(connection, proposal)
             write_json(self.queue / f"{job['job_id']}.job.json", job)
             return proposal

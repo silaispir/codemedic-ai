@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 import httpx
 
-from clinic.repair import ADAPTER, ADAPTER_SOURCE, AFTER, BEFORE, FINGERPRINT, TARGET
+from clinic.rules.base import Rule, read_source
 
 REPO_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
 
@@ -49,31 +49,43 @@ class GitHubPublisher:
         content = source.encode()
         return hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest()
 
-    def baseline_tree(self, commit_sha: str) -> str:
+    def entry(self, tree_sha: str, path: str, listings: dict) -> dict | None:
+        """Walk the tree one directory at a time and return the entry at path."""
+        *directories, filename = path.split("/")
+        for name in directories:
+            if tree_sha not in listings:
+                listings[tree_sha] = self.request("GET", f"git/trees/{tree_sha}")["tree"]
+            folder = next((item for item in listings[tree_sha] if item["path"] == name), None)
+            if not folder or folder["type"] != "tree":
+                return None
+            tree_sha = folder["sha"]
+        if tree_sha not in listings:
+            listings[tree_sha] = self.request("GET", f"git/trees/{tree_sha}")["tree"]
+        return next((item for item in listings[tree_sha] if item["path"] == filename), None)
+
+    def baseline_tree(self, commit_sha: str, rule: Rule) -> str:
         commit = self.request("GET", f"git/commits/{commit_sha}")
         tree_sha = commit["tree"]["sha"]
-        root = self.request("GET", f"git/trees/{tree_sha}")["tree"]
-        directory = next((entry for entry in root if entry["path"] == "demo_service"), None)
-        if not directory or directory["type"] != "tree":
-            raise PublishError("The target repository lacks the tested demo_service directory.")
-        files = self.request("GET", f"git/trees/{directory['sha']}")["tree"]
-        for path, source in ((TARGET, BEFORE), (ADAPTER, ADAPTER_SOURCE)):
+        repair = rule.repair
+        listings = {}
+        for path in (repair.target, *repair.context):
+            source = repair.before if path == repair.target else read_source(path)
             expected = {self.blob_sha(source), self.blob_sha(source.replace("\n", "\r\n"))}
-            filename = path.split("/")[-1]
-            entry = next((item for item in files if item["path"] == filename), None)
-            if not entry or entry["mode"] != "100644" or entry["sha"] not in expected:
+            entry = self.entry(tree_sha, path, listings)
+            if not entry or entry.get("mode") != "100644" or entry["sha"] not in expected:
                 raise PublishError(f"{path} differs from the tested baseline.")
         return tree_sha
 
-    def candidate_tree(self, base_tree: str) -> str:
+    def candidate_tree(self, base_tree: str, rule: Rule) -> str:
         return self.request("POST", "git/trees", json={
             "base_tree": base_tree,
-            "tree": [{"path": TARGET, "mode": "100644", "type": "blob", "content": AFTER}],
+            "tree": [{"path": rule.repair.target, "mode": "100644", "type": "blob",
+                      "content": rule.repair.after}],
         })["sha"]
 
-    def publish(self, incident_id: str, validation: dict) -> dict:
-        branch = f"codex/codemedic-{incident_id}-{FINGERPRINT[:10]}"
-        title = "Handle empty quote quantities"
+    def publish(self, incident_id: str, validation: dict, rule: Rule) -> dict:
+        branch = f"codex/codemedic-{incident_id}-{rule.fingerprint[:10]}"
+        title = rule.repair.pr_title
         repo = self.request("GET", "")
         base = repo["default_branch"]
         owner = repo["owner"]["login"]
@@ -83,7 +95,7 @@ class GitHubPublisher:
         if ref is None:
             base_ref = self.request("GET", f"git/ref/heads/{quote(base, safe='/')}")
             parent_sha = base_ref["object"]["sha"]
-            tree_sha = self.candidate_tree(self.baseline_tree(parent_sha))
+            tree_sha = self.candidate_tree(self.baseline_tree(parent_sha, rule), rule)
             commit = self.request("POST", "git/commits", json={
                 "message": title, "tree": tree_sha, "parents": [parent_sha],
             })
@@ -104,7 +116,7 @@ class GitHubPublisher:
             if len(parents) != 1:
                 raise PublishError("The existing CodeMedic branch has unexpected history.")
             parent_sha = parents[0]["sha"]
-            if candidate["tree"]["sha"] != self.candidate_tree(self.baseline_tree(parent_sha)):
+            if candidate["tree"]["sha"] != self.candidate_tree(self.baseline_tree(parent_sha, rule), rule):
                 raise PublishError("The existing CodeMedic branch differs from the tested change.")
 
         def existing_pull():
@@ -122,8 +134,7 @@ class GitHubPublisher:
                 raise PublishError("The target branch changed during publication. Review the branch before retrying.")
             body = (
                 f"CodeMedic incident: `{incident_id}`\n\n"
-                "A zero quantity reached integer division in the quote service. "
-                "The candidate returns HTTP 422 for that input.\n\n"
+                f"{rule.repair.pr_body.en}\n\n"
                 f"Validation: {len(validation['checks'])} HTTP regression checks passed "
                 f"in {validation['elapsed_ms']} ms. A reviewer approved this proposal."
             )

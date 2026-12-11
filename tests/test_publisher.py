@@ -1,14 +1,23 @@
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
 
 from clinic.publisher import GitHubPublisher, PublishError
-from clinic.repair import ADAPTER, ADAPTER_SOURCE, AFTER, BEFORE, CHECKS, TARGET
+from clinic import rules
+from clinic.rules.base import read_source
+
+QUOTE = rules.get("quote-empty-v1")
+CHECKS = tuple(QUOTE.repair.checks)
 
 
 class FakeGitHub:
-    def __init__(self, *, matched=True, conflict=False):
+    def __init__(self, *, matched=True, conflict=False, rule=QUOTE):
+        repair = rule.repair
+        self.target, self.after = repair.target, repair.after
+        self.files = {repair.target: repair.before,
+                      **{path: read_source(path) for path in repair.context}}
         self.matched = matched
         self.conflict = conflict
         self.branch = None
@@ -31,19 +40,15 @@ class FakeGitHub:
         if path == "git/commits/baseline":
             return self.reply({"tree": {"sha": "old-tree"}})
         if method == "GET" and path == "git/trees/old-tree":
-            return self.reply({"tree": [{"path": "demo_service", "type": "tree", "sha": "demo-tree"}]})
-        if method == "GET" and path == "git/trees/demo-tree":
-            return self.reply({"tree": [
-                {"path": filename.split("/")[-1], "mode": "100644",
-                 "sha": GitHubPublisher.blob_sha(source if self.matched else "# different\n")}
-                for filename, source in ((TARGET, BEFORE), (ADAPTER, ADAPTER_SOURCE))
-            ]})
+            return self.reply({"tree": self.listing("")})
+        if method == "GET" and path.startswith("git/trees/tree:"):
+            return self.reply({"tree": self.listing(path.removeprefix("git/trees/tree:"))})
         if path == "git/commits/patch":
             return self.reply({"tree": {"sha": "new-tree"}, "parents": [{"sha": "baseline"}]})
         if method == "POST" and path == "git/trees":
             payload = json.loads(request.content)
             assert payload["base_tree"] == "old-tree"
-            assert payload["tree"] == [{"path": TARGET, "type": "blob", "mode": "100644", "content": AFTER}]
+            assert payload["tree"] == [{"path": self.target, "type": "blob", "mode": "100644", "content": self.after}]
             return self.reply({"sha": "new-tree"}, 201)
         if method == "POST" and path == "git/commits":
             assert json.loads(request.content)["parents"] == ["baseline"]
@@ -65,6 +70,20 @@ class FakeGitHub:
             return self.reply({} if self.conflict else self.pull, 422 if self.conflict else 201)
         raise AssertionError(f"Unexpected request: {method} {path}")
 
+    def listing(self, directory):
+        prefix = f"{directory}/" if directory else ""
+        entries = {}
+        for path, source in self.files.items():
+            if not path.startswith(prefix):
+                continue
+            name, *rest = path.removeprefix(prefix).split("/")
+            if rest:
+                entries[name] = {"path": name, "type": "tree", "sha": f"tree:{prefix}{name}"}
+            else:
+                entries[name] = {"path": name, "type": "blob", "mode": "100644",
+                                 "sha": GitHubPublisher.blob_sha(source if self.matched else "# different\n")}
+        return list(entries.values())
+
     @staticmethod
     def reply(value, status=200):
         return httpx.Response(status, json=value)
@@ -74,8 +93,8 @@ def test_publisher_creates_and_reuses_one_draft():
     server = FakeGitHub()
     validation = {"checks": dict.fromkeys(CHECKS, True), "elapsed_ms": 777}
     with GitHubPublisher("example/medic", "test-token", transport=httpx.MockTransport(server)) as publisher:
-        first = publisher.publish("incident-a", validation)
-        again = publisher.publish("incident-a", validation)
+        first = publisher.publish("incident-a", validation, QUOTE)
+        again = publisher.publish("incident-a", validation, QUOTE)
     assert first == again
     assert first["number"] == 1
     assert server.posts.count("git/refs") == 1
@@ -86,7 +105,7 @@ def test_publisher_aborts_before_mutating_different_source():
     server = FakeGitHub(matched=False)
     with GitHubPublisher("example/medic", "test-token", transport=httpx.MockTransport(server)) as publisher:
         with pytest.raises(PublishError, match="differs from the tested baseline"):
-            publisher.publish("incident-a", {})
+            publisher.publish("incident-a", {}, QUOTE)
     assert not server.posts
 
 
@@ -94,4 +113,14 @@ def test_publisher_recovers_if_the_ref_and_pr_appeared_during_requests():
     server = FakeGitHub(conflict=True)
     validation = {"checks": dict.fromkeys(CHECKS, True), "elapsed_ms": 777}
     with GitHubPublisher("example/medic", "test-token", transport=httpx.MockTransport(server)) as publisher:
-        assert publisher.publish("incident-a", validation)["number"] == 1
+        assert publisher.publish("incident-a", validation, QUOTE)["number"] == 1
+
+
+def test_publisher_finds_nested_target():
+    target = "services/a/b/pricing.py"
+    nested = replace(QUOTE, id="nested", repair=replace(QUOTE.repair, target=target, context=(), sources=(target,)))
+    server = FakeGitHub(rule=nested)
+    validation = {"checks": dict.fromkeys(CHECKS, True), "elapsed_ms": 777}
+    with GitHubPublisher("example/medic", "test-token", transport=httpx.MockTransport(server)) as publisher:
+        assert publisher.publish("incident-a", validation, nested)["number"] == 1
+    assert "git/trees" in server.posts
